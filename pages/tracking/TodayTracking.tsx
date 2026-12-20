@@ -14,7 +14,7 @@
  * (서버 연동 전이라 저장은 부모 쪽에서 처리)
  */
 
-import React, { useRef, useState } from 'react';
+import React, { createContext, useContext, useRef, useState } from 'react';
 import {
   View,
   Text,
@@ -24,10 +24,15 @@ import {
   StyleSheet,
   Pressable,
   LayoutChangeEvent,
+  StyleProp,
+  ViewStyle,
 } from 'react-native';
 import Svg, { Path } from 'react-native-svg';
 import { colors, fonts } from '../../components/tiny-ui/theme';
-import CalendarPopup from '../../components/tiny-ui/components/CalendarPopup';
+import ClearIcon from '../../assets/images/tracking/clear-x.svg';
+import ChevronIcon from '../../assets/images/tracking/chevron.svg';
+import CloseIcon from '../../assets/images/tracking/close-x.svg';
+import SelectBubble from '../../assets/images/tracking/select-bubble.svg';
 
 const CARD_WIDTH = 353;
 const CARD_HEIGHT = 520;
@@ -37,9 +42,10 @@ const TAB_ITEM_WIDTH = 113; // 탭 라벨 폭(86) + 간격(27)
 const TAB_BAR_PADDING = 1;
 const PAGE_HEIGHT = CARD_HEIGHT - HEADER_HEIGHT - TAB_HEIGHT;
 
-const ORANGE = '#FA855A'; // 입력된 값 강조색
 const SLIDER_MAX = 5;
 const SLIDER_KNOB = 16;
+const RADIO_OFF = '#E0E0E0'; // 미선택 라디오 (Figma Ellipse 2223)
+const DIM = 'rgba(0, 0, 0, 0.4)'; // 책 제목 입력 시 뒤 배경 (Figma #00000066)
 
 type Value = number | string | string[];
 type Data = Record<string, Value>;
@@ -79,6 +85,160 @@ const SAVING_ITEMS = [
 
 function formatKoreanDate(d: Date): string {
   return `${d.getFullYear()}년 ${d.getMonth() + 1}월 ${d.getDate()}일`;
+}
+
+const WEEKDAYS = ['일', '월', '화', '수', '목', '금', '토'];
+const CAL_WEEKDAY_W = 44; // 요일 글자 16 + 간격 28 (Figma)
+const CAL_CELL_W = 43; // 날짜 원 간격 (Figma: x=16, 59, 102 …)
+const CAL_CELL_H = 51; // 날짜 행 간격 (Figma)
+const CAL_CIRCLE = 29;
+const CAL_GRID_TOP = 118; // 달력 상자 기준 첫 주 칸 top (첫 원 top 129)
+const CAL_GRID_LEFT = 9.5; // (320 - 43*7) / 2 → 첫 원 left 16
+const CAL_BUBBLE_W = 57; // select-bubble.svg (그림자 포함)
+const CAL_BUBBLE_H = 43;
+
+function isSameDay(a: Date, b: Date) {
+  return (
+    a.getFullYear() === b.getFullYear() && a.getMonth() === b.getMonth() && a.getDate() === b.getDate()
+  );
+}
+
+/** 해당 월을 7칸씩 끊은 주 배열. 1일 앞/말일 뒤 빈칸은 null */
+function buildMonthRows(year: number, month: number): (number | null)[][] {
+  const firstDow = new Date(year, month, 1).getDay();
+  const lastDate = new Date(year, month + 1, 0).getDate();
+  const cells: (number | null)[] = [
+    ...Array<null>(firstDow).fill(null),
+    ...Array.from({ length: lastDate }, (_, i) => i + 1),
+  ];
+  while (cells.length % 7) cells.push(null);
+  const rows: (number | null)[][] = [];
+  for (let i = 0; i < cells.length; i += 7) rows.push(cells.slice(i, i + 7));
+  return rows;
+}
+
+/**
+ * 날짜 선택 달력 (Figma node 87:1161 기본 / 87:1408 다른 날짜 선택).
+ *  - 오늘 이전(기록 가능한 날): 회색 원 + 흰 숫자 / 오늘 이후: 연회색 숫자, 선택 불가
+ *  - 날짜를 누르면 연두 원 + 검정 숫자로 표시되고, 현재 날짜와 다르면 위에 "선택" 말풍선이 뜸
+ *  - 말풍선을 누르면 그 날짜로 변경 후 닫힘 / 좌상단 X 또는 배경을 누르면 변경 없이 닫힘
+ */
+function CalendarPopup({
+  value,
+  onSelect,
+  onClose,
+}: {
+  value: Date;
+  onSelect: (d: Date) => void;
+  onClose: () => void;
+}) {
+  const [view, setView] = useState({ year: value.getFullYear(), month: value.getMonth() });
+  const [pending, setPending] = useState(value);
+  const today = new Date();
+  today.setHours(23, 59, 59, 999);
+  const rows = buildMonthRows(view.year, view.month);
+  const moveMonth = (delta: number) =>
+    setView(({ year, month }) => {
+      const d = new Date(year, month + delta, 1);
+      return { year: d.getFullYear(), month: d.getMonth() };
+    });
+
+  // "선택" 말풍선 위치: 보고 있는 달에 고른 날짜(현재 날짜와 다를 때)가 있으면 그 칸 위
+  let bubble: { left: number; top: number } | null = null;
+  if (
+    !isSameDay(pending, value) &&
+    pending.getFullYear() === view.year &&
+    pending.getMonth() === view.month
+  ) {
+    const idx = new Date(view.year, view.month, 1).getDay() + pending.getDate() - 1;
+    const circleLeft = CAL_GRID_LEFT + (idx % 7) * CAL_CELL_W + (CAL_CELL_W - CAL_CIRCLE) / 2;
+    const circleTop = CAL_GRID_TOP + Math.floor(idx / 7) * CAL_CELL_H + (CAL_CELL_H - CAL_CIRCLE) / 2;
+    // Figma: 말풍선(그림자 포함 57x43)은 원보다 14 왼쪽, 41 위
+    bubble = { left: circleLeft - 14, top: circleTop - 41 };
+  }
+
+  return (
+    <View style={styles.calDim}>
+      <Pressable style={StyleSheet.absoluteFill} onPress={onClose} />
+      <View style={styles.calBox}>
+        <TouchableOpacity
+          style={styles.calClose}
+          onPress={onClose}
+          hitSlop={{ top: 10, bottom: 10, left: 10, right: 10 }}
+        >
+          <CloseIcon width={18} height={18} />
+        </TouchableOpacity>
+
+        <View style={styles.calHeader}>
+          <TouchableOpacity
+            style={styles.calArrow}
+            onPress={() => moveMonth(-1)}
+            hitSlop={{ top: 10, bottom: 10, left: 10, right: 10 }}
+          >
+            <ChevronIcon width={15.5} height={8.5} style={styles.calArrowLeft} />
+          </TouchableOpacity>
+          <Text style={styles.calTitle}>{`${view.year}년 ${view.month + 1}월`}</Text>
+          <TouchableOpacity
+            style={styles.calArrow}
+            onPress={() => moveMonth(1)}
+            hitSlop={{ top: 10, bottom: 10, left: 10, right: 10 }}
+          >
+            <ChevronIcon width={15.5} height={8.5} style={styles.calArrowRight} />
+          </TouchableOpacity>
+        </View>
+
+        <View style={styles.calWeekRow}>
+          {WEEKDAYS.map((w) => (
+            <Text key={w} style={styles.calWeekday}>
+              {w}
+            </Text>
+          ))}
+        </View>
+        <View style={styles.calDivider} />
+
+        <View style={styles.calGrid}>
+          {rows.map((row, ri) => (
+            <View key={ri} style={styles.calRow}>
+              {row.map((day, ci) => {
+                if (day === null) return <View key={ci} style={styles.calCell} />;
+                const date = new Date(view.year, view.month, day);
+                if (date > today) {
+                  return (
+                    <View key={ci} style={styles.calCell}>
+                      <Text style={[styles.calDay, styles.calDayFuture]}>{day}</Text>
+                    </View>
+                  );
+                }
+                const selected = isSameDay(date, pending);
+                return (
+                  <TouchableOpacity
+                    key={ci}
+                    style={styles.calCell}
+                    activeOpacity={0.7}
+                    onPress={() => setPending(date)}
+                  >
+                    <View style={[styles.calCircle, selected && styles.calCircleSelected]} />
+                    <Text style={[styles.calDay, selected && styles.calDaySelected]}>{day}</Text>
+                  </TouchableOpacity>
+                );
+              })}
+            </View>
+          ))}
+        </View>
+
+        {bubble && (
+          <TouchableOpacity
+            style={[styles.calBubble, bubble]}
+            activeOpacity={0.8}
+            onPress={() => onSelect(pending)}
+          >
+            <SelectBubble width={CAL_BUBBLE_W} height={CAL_BUBBLE_H} style={StyleSheet.absoluteFill} />
+            <Text style={styles.calBubbleText}>선택</Text>
+          </TouchableOpacity>
+        )}
+      </View>
+    </View>
+  );
 }
 
 /* ───────────────────────── 공용 입력 요소 ───────────────────────── */
@@ -150,44 +310,51 @@ function InputRow({
   dataKey,
   data,
   set,
-  unitAccent,
   labelNode,
+  large,
+  compact,
 }: {
   label?: string;
   unit: string;
   dataKey: string;
-  unitAccent?: boolean;
   labelNode?: React.ReactNode;
+  /** 두 줄 라벨용 행 레이아웃 + 값 SemiBold (사회활동 여가 > SNS 사용 시간) */
+  large?: boolean;
+  /** 14px 라벨/값/단위 (가계부 항목 행). 기본은 Figma 기준 16px */
+  compact?: boolean;
 } & PageProps) {
   const value = typeof data[dataKey] === 'string' ? (data[dataKey] as string) : '';
   // 평소에는 가벼운 Text로 보여 주고, 탭했을 때만 TextInput으로 교체.
   // (가계부 섹션을 펼칠 때 TextInput 수십 개가 한꺼번에 생성되면 UI가 잠깐 멈춰 스크롤이 먹통이 됨)
   const [editing, setEditing] = useState(false);
-  const valueStyle = [styles.input, value !== '' && styles.inputFilled];
+  // 입력된 값 스타일(연두·굵게). 편집 중 TextInput에는 값 유무와 상관없이 항상 이 스타일을 고정으로 줌.
+  // 값에 따라 스타일을 바꾸면 첫 글자가 기본색(검정)으로 먼저 그려지고 리렌더 후에야 연두로 바뀌어 깜빡임이 보임.
+  const baseStyle = [styles.input, compact && styles.textCompact];
+  const filledStyle = [...baseStyle, styles.inputFilled, large && styles.inputFilledLarge];
+  const emptyStyle = [...baseStyle, styles.inputPlaceholder];
 
   return (
-    <View style={styles.row}>
-      {labelNode ?? <Text style={styles.label}>{label}</Text>}
-      <View style={styles.inputWrap}>
+    <View style={[styles.row, large && styles.rowLarge]}>
+      {labelNode ?? <Text style={[styles.label, compact && styles.textCompact]}>{label}</Text>}
+      <View style={[styles.inputWrap, large && styles.inputWrapLarge]}>
         {editing ? (
+          // placeholder를 두면 굵은 연두 스타일로 보이므로 편집 중엔 커서만 표시
           <TextInput
-            style={valueStyle}
+            style={filledStyle}
             value={value}
             onChangeText={(t) => set(dataKey, t)}
             onBlur={() => setEditing(false)}
-            placeholder="입력하기"
-            placeholderTextColor="rgba(0,0,0,0.6)"
             keyboardType="numeric"
             autoFocus
           />
         ) : (
           <Pressable style={styles.inputTouch} onPress={() => setEditing(true)}>
-            <Text style={[valueStyle, value === '' && styles.inputPlaceholder]}>
+            <Text style={value === '' ? emptyStyle : filledStyle}>
               {value === '' ? '입력하기' : value}
             </Text>
           </Pressable>
         )}
-        <Text style={[styles.unit, unitAccent && styles.unitAccent]}>{unit}</Text>
+        <Text style={[styles.unit, compact && styles.textCompact]}>{unit}</Text>
       </View>
     </View>
   );
@@ -217,11 +384,16 @@ function ChipGrid({
   selected,
   multi,
   onChange,
+  gridStyle,
+  columnStyles,
 }: {
   options: string[];
   selected: string[];
   multi?: boolean;
   onChange: (next: string[]) => void;
+  gridStyle?: StyleProp<ViewStyle>;
+  /** [왼쪽 열, 오른쪽 열] 칩 스타일 */
+  columnStyles?: [StyleProp<ViewStyle>, StyleProp<ViewStyle>];
 }) {
   const toggle = (opt: string) => {
     if (multi) {
@@ -232,11 +404,11 @@ function ChipGrid({
   };
 
   return (
-    <View style={styles.chipGrid}>
-      {options.map((opt) => (
+    <View style={[styles.chipGrid, gridStyle]}>
+      {options.map((opt, i) => (
         <TouchableOpacity
           key={opt}
-          style={styles.chip}
+          style={[styles.chip, columnStyles?.[i % 2]]}
           activeOpacity={0.7}
           onPress={() => toggle(opt)}
         >
@@ -261,7 +433,7 @@ function BioPage({ data, set }: PageProps) {
   return (
     <>
       <View style={styles.card}>
-        <InputRow label="수면 시간" unit="시간" unitAccent dataKey="habit.sleepHours" {...p} />
+        <InputRow label="수면 시간" unit="시간" dataKey="habit.sleepHours" {...p} />
       </View>
       <SliderField label="수면 만족도" dataKey="habit.sleepSatisfaction" {...p} />
       <SliderField label={'컨디션\n/ 피로도'} dataKey="habit.condition" {...p} />
@@ -344,22 +516,25 @@ function LeisurePage({ data, set }: PageProps) {
   const p = { data, set };
   return (
     <>
-      <View style={styles.card}>
+      <View style={[styles.card, styles.leisureSnsCard]}>
         <InputRow
-          labelNode={<Text style={styles.centerLabel}>{'SNS 사용 시간\n목표 체크'}</Text>}
+          labelNode={<Text style={styles.leisureLabel}>{'SNS 사용 시간\n목표 체크'}</Text>}
           unit="시간"
           dataKey="leisure.snsHours"
+          large
           {...p}
         />
       </View>
 
-      <View style={styles.card}>
-        <View style={[styles.row, styles.rowTop]}>
-          <Text style={styles.centerLabel}>{'여가 항목\n구분'}</Text>
+      <View style={[styles.card, styles.gridCard]}>
+        <View style={[styles.row, styles.gridRow]}>
+          <Text style={[styles.leisureLabel, styles.gridLabel]}>{'여가 항목\n구분'}</Text>
           <ChipGrid
             options={LEISURE_OPTIONS}
             selected={asList(data['leisure.category'])}
             onChange={(v) => set('leisure.category', v)}
+            gridStyle={styles.gridTwoCol}
+            columnStyles={[styles.gridColLeft, styles.gridColRight]}
           />
         </View>
       </View>
@@ -380,7 +555,7 @@ function DigitalPage({ data, set }: PageProps) {
           <View style={styles.row}>
             <View style={styles.goalLabel}>
               <Text style={styles.goalTag}>목표</Text>
-              <Text style={styles.label}>{g.label}</Text>
+              <Text style={[styles.label, styles.goalText]}>{g.label}</Text>
             </View>
             <View style={styles.goalChoices}>
               {['달성', '미달성'].map((opt) => (
@@ -405,13 +580,15 @@ function DigitalPage({ data, set }: PageProps) {
 function EnvPage({ data, set }: PageProps) {
   return (
     <>
-      <View style={styles.card}>
-        <View style={[styles.row, styles.rowTop]}>
-          <Text style={styles.centerLabel}>날씨</Text>
+      <View style={[styles.card, styles.gridCard]}>
+        <View style={[styles.row, styles.gridRow]}>
+          <Text style={[styles.leisureLabel, styles.gridLabel, styles.weatherLabel]}>날씨</Text>
           <ChipGrid
             options={WEATHER_OPTIONS}
             selected={asList(data['env.weather'])}
             onChange={(v) => set('env.weather', v)}
+            gridStyle={styles.gridTwoCol}
+            columnStyles={[styles.gridColLeft, styles.gridColRight]}
           />
         </View>
       </View>
@@ -424,17 +601,67 @@ function EnvPage({ data, set }: PageProps) {
 
 type Book = { id: number; title: string; genre?: string };
 
-function BookPage({ data, set }: PageProps) {
-  const [books, setBooks] = useState<Book[]>([]);
-  const [adding, setAdding] = useState(false);
+/**
+ * 책 제목 입력 바(Figma node 6:3287 / 6:3394)를 여는 함수.
+ * 바는 페이지 ScrollView 밖(카드 최상단)에 떠야 해서 본체(TodayTracking)가 렌더하고, 북트래커는 context로 요청만 함.
+ */
+const BookTitleInputContext = createContext<(onSubmit: (title: string) => void) => void>(() => {});
+
+/** 어두운 배경 위 [흰 입력칸(+지우기 X) | 취소] 바. return 키로 추가, 취소/배경 탭으로 닫기 */
+function BookTitleBar({
+  onSubmit,
+  onCancel,
+}: {
+  onSubmit: (title: string) => void;
+  onCancel: () => void;
+}) {
   const [draft, setDraft] = useState('');
 
-  const addBook = () => {
+  const submit = () => {
     const title = draft.trim();
-    if (title) setBooks((prev) => [...prev, { id: Date.now(), title }]);
-    setDraft('');
-    setAdding(false);
+    if (title) onSubmit(title);
+    onCancel();
   };
+
+  return (
+    <View style={styles.dim}>
+      <Pressable style={StyleSheet.absoluteFill} onPress={onCancel} />
+      <View style={styles.titleBar}>
+        <View style={styles.titleField}>
+          <TextInput
+            style={styles.titleInput}
+            value={draft}
+            onChangeText={setDraft}
+            placeholder="책 제목을 입력해 주세요."
+            placeholderTextColor={colors.black}
+            autoFocus
+            returnKeyType="done"
+            onSubmitEditing={submit}
+          />
+          {draft !== '' && (
+            <TouchableOpacity
+              style={styles.titleClear}
+              onPress={() => setDraft('')}
+              hitSlop={{ top: 9, bottom: 9, left: 9, right: 9 }}
+            >
+              <ClearIcon width={12} height={12} />
+            </TouchableOpacity>
+          )}
+        </View>
+        <TouchableOpacity style={styles.titleCancel} onPress={onCancel} activeOpacity={0.8}>
+          <Text style={styles.titleCancelText}>취소</Text>
+        </TouchableOpacity>
+      </View>
+    </View>
+  );
+}
+
+function BookPage({ data, set }: PageProps) {
+  const [books, setBooks] = useState<Book[]>([]);
+  const openTitleInput = useContext(BookTitleInputContext);
+
+  const addBook = () =>
+    openTitleInput((title) => setBooks((prev) => [...prev, { id: Date.now(), title }]));
 
   return (
     <>
@@ -454,27 +681,10 @@ function BookPage({ data, set }: PageProps) {
         </View>
       ))}
 
-      {adding && (
-        <View style={styles.card}>
-          <View style={styles.row}>
-            <TextInput
-              style={styles.bookInput}
-              value={draft}
-              onChangeText={setDraft}
-              placeholder="책 제목을 입력해 주세요."
-              placeholderTextColor="rgba(0,0,0,0.6)"
-              autoFocus
-              returnKeyType="done"
-              onSubmitEditing={addBook}
-            />
-          </View>
-        </View>
-      )}
-
       <TouchableOpacity
         style={styles.addBook}
         activeOpacity={0.7}
-        onPress={() => setAdding(true)}
+        onPress={addBook}
         hitSlop={{ top: 10, bottom: 10, left: 10, right: 10 }}
       >
         <PlusIcon size={30} />
@@ -517,6 +727,7 @@ function LedgerSection({
               label={item}
               unit="원"
               dataKey={`${sectionKey}.amount.${item}`}
+              compact
               data={data}
               set={set}
             />
@@ -554,7 +765,7 @@ const PAGES: Record<(typeof TABS)[number]['key'], React.ComponentType<PageProps>
 
 type Props = {
   onClose?: () => void;
-  /** 완료 버튼 → 입력값과 기록 날짜 전달 (이후 onClose 호출) */
+  /** 완료 버튼 → 입력값과 기록할 날짜(헤더에서 선택한 날짜) 전달 (이후 onClose 호출) */
   onComplete?: (data: Data, date: Date) => void;
 };
 
@@ -564,6 +775,13 @@ export default function TodayTracking({ onClose, onComplete }: Props) {
   const [date, setDate] = useState(() => new Date());
   const [calendarVisible, setCalendarVisible] = useState(false);
   const tabRef = useRef<ScrollView>(null);
+  // 트래킹할 날짜 (헤더 날짜를 눌러 달력에서 변경)
+  const [date, setDate] = useState(() => new Date());
+  const [calendarOpen, setCalendarOpen] = useState(false);
+  // 책 제목 입력 바가 열려 있으면 제출 콜백을 들고 있음 (null이면 닫힘)
+  const [titleSubmit, setTitleSubmit] = useState<((title: string) => void) | null>(null);
+  // setState에 함수를 그대로 넘기면 updater로 실행되므로 한 번 감싸서 저장
+  const openTitleInput = (onSubmit: (title: string) => void) => setTitleSubmit(() => onSubmit);
 
   const set = (key: string, value: Value) => setData((prev) => ({ ...prev, [key]: value }));
 
@@ -597,11 +815,9 @@ export default function TodayTracking({ onClose, onComplete }: Props) {
         <Text style={styles.title} pointerEvents="none">오늘의 트래킹</Text>
         <View style={styles.dateWrap} pointerEvents="box-none">
           <TouchableOpacity
-            onPress={() => setCalendarVisible(true)}
+            onPress={() => setCalendarOpen(true)}
             activeOpacity={0.6}
-            hitSlop={{ top: 6, bottom: 6, left: 10, right: 10 }}
-            accessibilityRole="button"
-            accessibilityLabel="날짜 선택"
+            hitSlop={{ top: 6, bottom: 6, left: 12, right: 12 }}
           >
             <Text style={styles.date}>{formatKoreanDate(date)}</Text>
           </TouchableOpacity>
@@ -649,24 +865,26 @@ export default function TodayTracking({ onClose, onComplete }: Props) {
             // 없으면 펼친 직후 늘어난 높이가 반영되기 전까지 iOS가 드래그를 스크롤로 인식하지 않음
             alwaysBounceVertical
           >
-            <Page data={data} set={set} />
+            <BookTitleInputContext.Provider value={openTitleInput}>
+              <Page data={data} set={set} />
+            </BookTitleInputContext.Provider>
           </ScrollView>
         );
       })}
 
-      {/* 날짜 선택 달력 (Figma 64:2073 딤 + 64:2074 카드). 바깥을 누르면 닫힘 */}
-      {calendarVisible && (
-        <Pressable style={styles.calendarDim} onPress={() => setCalendarVisible(false)}>
-          <Pressable style={styles.calendarPos} onPress={() => {}}>
-            <CalendarPopup
-              value={date}
-              onSelect={(d) => {
-                setDate(d);
-                setCalendarVisible(false);
-              }}
-            />
-          </Pressable>
-        </Pressable>
+      {titleSubmit && (
+        <BookTitleBar onSubmit={titleSubmit} onCancel={() => setTitleSubmit(null)} />
+      )}
+
+      {calendarOpen && (
+        <CalendarPopup
+          value={date}
+          onSelect={(d) => {
+            setDate(d);
+            setCalendarOpen(false);
+          }}
+          onClose={() => setCalendarOpen(false)}
+        />
       )}
     </View>
   );
@@ -769,13 +987,13 @@ const styles = StyleSheet.create({
   },
   tabLabelActive: {
     fontWeight: '600',
-    color: colors.olive,
+    color: colors.accent,
   },
   tabUnderline: {
     marginTop: 12,
     width: 86,
     height: 2,
-    backgroundColor: colors.olive,
+    backgroundColor: colors.accent,
   },
 
   /* 페이지 */
@@ -807,35 +1025,31 @@ const styles = StyleSheet.create({
     alignItems: 'center',
     justifyContent: 'space-between',
   },
-  rowTop: {
-    alignItems: 'flex-start',
-    paddingVertical: 20,
-  },
   label: {
     fontFamily: fonts.inter,
-    fontSize: 14,
+    fontSize: 16,
+    lineHeight: 19,
     color: colors.black,
   },
-  centerLabel: {
-    width: 70,
-    fontFamily: fonts.inter,
+  // 가계부 항목 행(현금, CMA / 입력하기 / 원 등)은 Figma에서 14px
+  textCompact: {
     fontSize: 14,
-    color: colors.black,
-    textAlign: 'center',
+    lineHeight: 17,
   },
 
   /* 슬라이더 */
+  // 슬라이더 시작 x=108 = 카드 패딩 18 + 라벨 열 90
   sliderLabel: {
-    width: 70,
+    width: 90,
     fontFamily: fonts.inter,
-    fontSize: 14,
+    fontSize: 16,
+    lineHeight: 19,
     color: colors.black,
   },
   sliderRow: {
     flex: 1,
     flexDirection: 'row',
     alignItems: 'center',
-    marginLeft: 16,
     gap: 10,
   },
   sliderTrack: {
@@ -892,7 +1106,8 @@ const styles = StyleSheet.create({
     minWidth: 60,
     padding: 0,
     fontFamily: fonts.inter,
-    fontSize: 14,
+    fontSize: 16,
+    lineHeight: 19,
     color: colors.black,
     textAlign: 'right',
   },
@@ -905,16 +1120,23 @@ const styles = StyleSheet.create({
   },
   inputFilled: {
     fontWeight: '700',
-    color: ORANGE,
+    color: colors.accent,
+  },
+  inputFilledLarge: {
+    fontWeight: '600',
+  },
+  inputWrapLarge: {
+    gap: 9,
+  },
+  rowLarge: {
+    alignItems: 'flex-start',
+    paddingVertical: 22,
   },
   unit: {
     fontFamily: fonts.inter,
-    fontSize: 14,
+    fontSize: 16,
+    lineHeight: 19,
     color: colors.black,
-  },
-  unitAccent: {
-    fontWeight: '600',
-    color: colors.accent,
   },
 
   /* 라디오 / 칩 */
@@ -945,7 +1167,7 @@ const styles = StyleSheet.create({
     width: 16,
     height: 16,
     borderRadius: 8,
-    backgroundColor: colors.handle,
+    backgroundColor: RADIO_OFF,
     alignItems: 'center',
     justifyContent: 'center',
   },
@@ -953,9 +1175,9 @@ const styles = StyleSheet.create({
     backgroundColor: colors.accent,
   },
   radioDot: {
-    width: 5,
-    height: 5,
-    borderRadius: 2.5,
+    width: 4,
+    height: 4,
+    borderRadius: 2,
     backgroundColor: colors.white,
   },
   periodOptions: {
@@ -970,9 +1192,13 @@ const styles = StyleSheet.create({
   },
   goalTag: {
     fontFamily: fonts.inter,
-    fontSize: 14,
+    fontSize: 16,
+    lineHeight: 22.4,
     fontWeight: '600',
     color: colors.accent,
+  },
+  goalText: {
+    lineHeight: 22.4,
   },
   goalChoices: {
     flexDirection: 'row',
@@ -998,11 +1224,178 @@ const styles = StyleSheet.create({
     fontFamily: fonts.inter,
     fontSize: 16,
     fontWeight: '600',
-    color: colors.accent,
+    color: colors.black,
   },
-  bookInput: {
-    flex: 1,
-    padding: 0,
+
+  /* 날짜 선택 달력 (Figma node 87:1161) — 카드 기준 left 16 / top 54, 320 x 383 */
+  calDim: {
+    ...StyleSheet.absoluteFillObject,
+    backgroundColor: 'rgba(0, 0, 0, 0.25)', // Figma #00000040
+  },
+  calBox: {
+    position: 'absolute',
+    top: 54,
+    left: 16,
+    width: 320,
+    paddingTop: 25,
+    paddingBottom: 10, // 마지막 주 숫자 아래 여백 (상자 높이 383)
+    borderRadius: 20,
+    backgroundColor: colors.white,
+  },
+  calClose: {
+    position: 'absolute',
+    left: 21,
+    top: 28,
+    zIndex: 1,
+  },
+  calHeader: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    alignSelf: 'center',
+    gap: 20,
+  },
+  calArrow: {
+    width: 24,
+    height: 24,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  // 에셋은 아래 방향 화살표 → 회전해서 좌/우로 사용 (Figma와 동일)
+  calArrowLeft: {
+    transform: [{ rotate: '90deg' }],
+  },
+  calArrowRight: {
+    transform: [{ rotate: '-90deg' }],
+  },
+  calTitle: {
+    fontFamily: fonts.inter,
+    fontSize: 20,
+    lineHeight: 24,
+    fontWeight: '700',
+    color: colors.black,
+  },
+  calWeekRow: {
+    flexDirection: 'row',
+    alignSelf: 'center',
+    marginTop: 25, // 요일 행 top 74
+  },
+  calWeekday: {
+    width: CAL_WEEKDAY_W,
+    textAlign: 'center',
+    fontFamily: fonts.inter,
+    fontSize: 16,
+    lineHeight: 19,
+    color: colors.black,
+  },
+  calDivider: {
+    height: 1,
+    marginTop: 12,
+    marginHorizontal: 12,
+    backgroundColor: colors.placeholderBar, // #D5D5D5
+  },
+  calGrid: {
+    marginTop: 12, // 첫 주 칸 top 118 (원 129 / 숫자 134)
+    marginLeft: CAL_GRID_LEFT,
+  },
+  calRow: {
+    flexDirection: 'row',
+  },
+  calCell: {
+    width: CAL_CELL_W,
+    height: CAL_CELL_H,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  // 기록 가능한 날(오늘 이전) 기본 원
+  calCircle: {
+    position: 'absolute',
+    width: CAL_CIRCLE,
+    height: CAL_CIRCLE,
+    borderRadius: CAL_CIRCLE / 2,
+    backgroundColor: RADIO_OFF, // #E0E0E0
+  },
+  calCircleSelected: {
+    backgroundColor: colors.accent,
+  },
+  calDay: {
+    fontFamily: fonts.inter,
+    fontSize: 16,
+    lineHeight: 19,
+    fontWeight: '700',
+    color: colors.white,
+  },
+  calDaySelected: {
+    color: colors.black,
+  },
+  calDayFuture: {
+    color: RADIO_OFF, // #E0E0E0
+  },
+  calBubble: {
+    position: 'absolute',
+    width: CAL_BUBBLE_W,
+    height: CAL_BUBBLE_H,
+  },
+  // 말풍선 몸통(가로 4~53, 세로 0~30) 가운데
+  calBubbleText: {
+    position: 'absolute',
+    left: 4,
+    width: 49,
+    top: 7,
+    textAlign: 'center',
+    fontFamily: fonts.inter,
+    fontSize: 14,
+    lineHeight: 17,
+    color: colors.black,
+  },
+
+  /* 책 제목 입력 바 (Figma node 6:3287) — 탭 바 바로 아래(카드 top 136)에 353x70 */
+  dim: {
+    ...StyleSheet.absoluteFillObject,
+    backgroundColor: DIM,
+  },
+  titleBar: {
+    position: 'absolute',
+    top: HEADER_HEIGHT + TAB_HEIGHT + 2,
+    left: 0,
+    width: CARD_WIDTH,
+    height: 70,
+    paddingHorizontal: 20,
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 5,
+    borderRadius: 30,
+    backgroundColor: colors.bg,
+  },
+  titleField: {
+    width: 250,
+    height: 30,
+    borderRadius: 50,
+    backgroundColor: colors.white,
+    justifyContent: 'center',
+  },
+  titleInput: {
+    height: 30,
+    paddingVertical: 0,
+    paddingLeft: 16,
+    paddingRight: 34, // 지우기 X(x=228, 12px) 자리
+    fontFamily: fonts.inter,
+    fontSize: 14,
+    color: colors.black,
+  },
+  titleClear: {
+    position: 'absolute',
+    left: 228,
+    top: 9,
+  },
+  titleCancel: {
+    width: 63,
+    height: 30,
+    borderRadius: 50,
+    backgroundColor: colors.accent,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  titleCancelText: {
     fontFamily: fonts.inter,
     fontSize: 14,
     color: colors.black,
@@ -1020,6 +1413,48 @@ const styles = StyleSheet.create({
   // 섹션 안 항목 행은 헤더보다 13px 안쪽으로 들여쓰기
   itemRow: {
     paddingHorizontal: 13,
+  },
+
+  /* 2열 라디오 카드: 사회활동 여가 (6:1025) · 환경 날씨 (6:2957) */
+  leisureSnsCard: {
+    paddingRight: 20,
+  },
+  leisureLabel: {
+    fontFamily: fonts.inter,
+    fontSize: 16,
+    lineHeight: 19,
+    color: colors.black,
+    textAlign: 'center',
+  },
+  gridLabel: {
+    width: 68,
+  },
+  // 환경 > 날씨 라벨은 왼쪽 정렬 (Figma node 6:2957, x=18)
+  weatherLabel: {
+    textAlign: 'left',
+  },
+  gridRow: {
+    alignItems: 'flex-start',
+    paddingTop: 22,
+    paddingBottom: 22,
+  },
+  // 라디오 시작 x=108 (카드 패딩 18 + 라벨 68 + 22), 행 간격 37 (항목 높이 17 + 20)
+  gridTwoCol: {
+    marginLeft: 22,
+    marginTop: 2,
+    rowGap: 20,
+  },
+  // 왼쪽 열 137px (108 → 245)
+  gridColLeft: {
+    width: 137,
+  },
+  gridColRight: {
+    width: undefined,
+    flex: 1,
+  },
+  // 오른쪽 열(휴식/운동/기타)이 잘리지 않도록 오른쪽 여백만 줄임 (Figma에서 '기타' 끝 ≈ 카드 우측 -16)
+  gridCard: {
+    paddingRight: 12,
   },
 
 });
