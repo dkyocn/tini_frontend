@@ -28,9 +28,6 @@ import {
 import Svg, { Path } from 'react-native-svg';
 import { colors, fonts } from '../../components/tiny-ui/theme';
 import ClearIcon from '../../assets/images/tracking/clear-x.svg';
-import ChevronIcon from '../../assets/images/tracking/chevron.svg';
-import CloseIcon from '../../assets/images/tracking/close-x.svg';
-import SelectBubble from '../../assets/images/tracking/select-bubble.svg';
 
 const CARD_WIDTH = 353;
 const CARD_HEIGHT = 520;
@@ -83,160 +80,6 @@ const SAVING_ITEMS = [
 
 function formatKoreanDate(d: Date): string {
   return `${d.getFullYear()}년 ${d.getMonth() + 1}월 ${d.getDate()}일`;
-}
-
-const WEEKDAYS = ['일', '월', '화', '수', '목', '금', '토'];
-const CAL_WEEKDAY_W = 44; // 요일 글자 16 + 간격 28 (Figma)
-const CAL_CELL_W = 43; // 날짜 원 간격 (Figma: x=16, 59, 102 …)
-const CAL_CELL_H = 51; // 날짜 행 간격 (Figma)
-const CAL_CIRCLE = 29;
-const CAL_GRID_TOP = 118; // 달력 상자 기준 첫 주 칸 top (첫 원 top 129)
-const CAL_GRID_LEFT = 9.5; // (320 - 43*7) / 2 → 첫 원 left 16
-const CAL_BUBBLE_W = 57; // select-bubble.svg (그림자 포함)
-const CAL_BUBBLE_H = 43;
-
-function isSameDay(a: Date, b: Date) {
-  return (
-    a.getFullYear() === b.getFullYear() && a.getMonth() === b.getMonth() && a.getDate() === b.getDate()
-  );
-}
-
-/** 해당 월을 7칸씩 끊은 주 배열. 1일 앞/말일 뒤 빈칸은 null */
-function buildMonthRows(year: number, month: number): (number | null)[][] {
-  const firstDow = new Date(year, month, 1).getDay();
-  const lastDate = new Date(year, month + 1, 0).getDate();
-  const cells: (number | null)[] = [
-    ...Array<null>(firstDow).fill(null),
-    ...Array.from({ length: lastDate }, (_, i) => i + 1),
-  ];
-  while (cells.length % 7) cells.push(null);
-  const rows: (number | null)[][] = [];
-  for (let i = 0; i < cells.length; i += 7) rows.push(cells.slice(i, i + 7));
-  return rows;
-}
-
-/**
- * 날짜 선택 달력 (Figma node 87:1161 기본 / 87:1408 다른 날짜 선택).
- *  - 오늘 이전(기록 가능한 날): 회색 원 + 흰 숫자 / 오늘 이후: 연회색 숫자, 선택 불가
- *  - 날짜를 누르면 연두 원 + 검정 숫자로 표시되고, 현재 날짜와 다르면 위에 "선택" 말풍선이 뜸
- *  - 말풍선을 누르면 그 날짜로 변경 후 닫힘 / 좌상단 X 또는 배경을 누르면 변경 없이 닫힘
- */
-function CalendarPopup({
-  value,
-  onSelect,
-  onClose,
-}: {
-  value: Date;
-  onSelect: (d: Date) => void;
-  onClose: () => void;
-}) {
-  const [view, setView] = useState({ year: value.getFullYear(), month: value.getMonth() });
-  const [pending, setPending] = useState(value);
-  const today = new Date();
-  today.setHours(23, 59, 59, 999);
-  const rows = buildMonthRows(view.year, view.month);
-  const moveMonth = (delta: number) =>
-    setView(({ year, month }) => {
-      const d = new Date(year, month + delta, 1);
-      return { year: d.getFullYear(), month: d.getMonth() };
-    });
-
-  // "선택" 말풍선 위치: 보고 있는 달에 고른 날짜(현재 날짜와 다를 때)가 있으면 그 칸 위
-  let bubble: { left: number; top: number } | null = null;
-  if (
-    !isSameDay(pending, value) &&
-    pending.getFullYear() === view.year &&
-    pending.getMonth() === view.month
-  ) {
-    const idx = new Date(view.year, view.month, 1).getDay() + pending.getDate() - 1;
-    const circleLeft = CAL_GRID_LEFT + (idx % 7) * CAL_CELL_W + (CAL_CELL_W - CAL_CIRCLE) / 2;
-    const circleTop = CAL_GRID_TOP + Math.floor(idx / 7) * CAL_CELL_H + (CAL_CELL_H - CAL_CIRCLE) / 2;
-    // Figma: 말풍선(그림자 포함 57x43)은 원보다 14 왼쪽, 41 위
-    bubble = { left: circleLeft - 14, top: circleTop - 41 };
-  }
-
-  return (
-    <View style={styles.calDim}>
-      <Pressable style={StyleSheet.absoluteFill} onPress={onClose} />
-      <View style={styles.calBox}>
-        <TouchableOpacity
-          style={styles.calClose}
-          onPress={onClose}
-          hitSlop={{ top: 10, bottom: 10, left: 10, right: 10 }}
-        >
-          <CloseIcon width={18} height={18} />
-        </TouchableOpacity>
-
-        <View style={styles.calHeader}>
-          <TouchableOpacity
-            style={styles.calArrow}
-            onPress={() => moveMonth(-1)}
-            hitSlop={{ top: 10, bottom: 10, left: 10, right: 10 }}
-          >
-            <ChevronIcon width={15.5} height={8.5} style={styles.calArrowLeft} />
-          </TouchableOpacity>
-          <Text style={styles.calTitle}>{`${view.year}년 ${view.month + 1}월`}</Text>
-          <TouchableOpacity
-            style={styles.calArrow}
-            onPress={() => moveMonth(1)}
-            hitSlop={{ top: 10, bottom: 10, left: 10, right: 10 }}
-          >
-            <ChevronIcon width={15.5} height={8.5} style={styles.calArrowRight} />
-          </TouchableOpacity>
-        </View>
-
-        <View style={styles.calWeekRow}>
-          {WEEKDAYS.map((w) => (
-            <Text key={w} style={styles.calWeekday}>
-              {w}
-            </Text>
-          ))}
-        </View>
-        <View style={styles.calDivider} />
-
-        <View style={styles.calGrid}>
-          {rows.map((row, ri) => (
-            <View key={ri} style={styles.calRow}>
-              {row.map((day, ci) => {
-                if (day === null) return <View key={ci} style={styles.calCell} />;
-                const date = new Date(view.year, view.month, day);
-                if (date > today) {
-                  return (
-                    <View key={ci} style={styles.calCell}>
-                      <Text style={[styles.calDay, styles.calDayFuture]}>{day}</Text>
-                    </View>
-                  );
-                }
-                const selected = isSameDay(date, pending);
-                return (
-                  <TouchableOpacity
-                    key={ci}
-                    style={styles.calCell}
-                    activeOpacity={0.7}
-                    onPress={() => setPending(date)}
-                  >
-                    <View style={[styles.calCircle, selected && styles.calCircleSelected]} />
-                    <Text style={[styles.calDay, selected && styles.calDaySelected]}>{day}</Text>
-                  </TouchableOpacity>
-                );
-              })}
-            </View>
-          ))}
-        </View>
-
-        {bubble && (
-          <TouchableOpacity
-            style={[styles.calBubble, bubble]}
-            activeOpacity={0.8}
-            onPress={() => onSelect(pending)}
-          >
-            <SelectBubble width={CAL_BUBBLE_W} height={CAL_BUBBLE_H} style={StyleSheet.absoluteFill} />
-            <Text style={styles.calBubbleText}>선택</Text>
-          </TouchableOpacity>
-        )}
-      </View>
-    </View>
-  );
 }
 
 /* ───────────────────────── 공용 입력 요소 ───────────────────────── */
@@ -763,17 +606,14 @@ const PAGES: Record<(typeof TABS)[number]['key'], React.ComponentType<PageProps>
 
 type Props = {
   onClose?: () => void;
-  /** 완료 버튼 → 입력값과 기록할 날짜(헤더에서 선택한 날짜) 전달 (이후 onClose 호출) */
-  onComplete?: (data: Data, date: Date) => void;
+  /** 완료 버튼 → 입력값 전달 (이후 onClose 호출) */
+  onComplete?: (data: Data) => void;
 };
 
 export default function TodayTracking({ onClose, onComplete }: Props) {
   const [activeIndex, setActiveIndex] = useState(0);
   const [data, setData] = useState<Data>({});
   const tabRef = useRef<ScrollView>(null);
-  // 트래킹할 날짜 (헤더 날짜를 눌러 달력에서 변경)
-  const [date, setDate] = useState(() => new Date());
-  const [calendarOpen, setCalendarOpen] = useState(false);
   // 책 제목 입력 바가 열려 있으면 제출 콜백을 들고 있음 (null이면 닫힘)
   const [titleSubmit, setTitleSubmit] = useState<((title: string) => void) | null>(null);
   // setState에 함수를 그대로 넘기면 updater로 실행되므로 한 번 감싸서 저장
@@ -791,7 +631,7 @@ export default function TodayTracking({ onClose, onComplete }: Props) {
   };
 
   const handleComplete = () => {
-    onComplete?.(data, date);
+    onComplete?.(data);
     onClose?.();
   };
 
@@ -809,15 +649,7 @@ export default function TodayTracking({ onClose, onComplete }: Props) {
           </Svg>
         </TouchableOpacity>
         <Text style={styles.title} pointerEvents="none">오늘의 트래킹</Text>
-        <View style={styles.dateWrap} pointerEvents="box-none">
-          <TouchableOpacity
-            onPress={() => setCalendarOpen(true)}
-            activeOpacity={0.6}
-            hitSlop={{ top: 6, bottom: 6, left: 12, right: 12 }}
-          >
-            <Text style={styles.date}>{formatKoreanDate(date)}</Text>
-          </TouchableOpacity>
-        </View>
+        <Text style={styles.date} pointerEvents="none">{formatKoreanDate(new Date())}</Text>
         <TouchableOpacity style={styles.completeButton} onPress={handleComplete} activeOpacity={0.8}>
           <Text style={styles.completeText}>완료</Text>
         </TouchableOpacity>
@@ -871,17 +703,6 @@ export default function TodayTracking({ onClose, onComplete }: Props) {
       {titleSubmit && (
         <BookTitleBar onSubmit={titleSubmit} onCancel={() => setTitleSubmit(null)} />
       )}
-
-      {calendarOpen && (
-        <CalendarPopup
-          value={date}
-          onSelect={(d) => {
-            setDate(d);
-            setCalendarOpen(false);
-          }}
-          onClose={() => setCalendarOpen(false)}
-        />
-      )}
     </View>
   );
 }
@@ -917,14 +738,11 @@ const styles = StyleSheet.create({
     lineHeight: 29,
     color: colors.black,
   },
-  dateWrap: {
+  date: {
     position: 'absolute',
     top: 54,
     left: 0,
     right: 0,
-    alignItems: 'center',
-  },
-  date: {
     textAlign: 'center',
     fontFamily: fonts.inter,
     fontSize: 14,
@@ -1207,127 +1025,6 @@ const styles = StyleSheet.create({
     fontFamily: fonts.inter,
     fontSize: 16,
     fontWeight: '600',
-    color: colors.black,
-  },
-
-  /* 날짜 선택 달력 (Figma node 87:1161) — 카드 기준 left 16 / top 54, 320 x 383 */
-  calDim: {
-    ...StyleSheet.absoluteFillObject,
-    backgroundColor: 'rgba(0, 0, 0, 0.25)', // Figma #00000040
-  },
-  calBox: {
-    position: 'absolute',
-    top: 54,
-    left: 16,
-    width: 320,
-    paddingTop: 25,
-    paddingBottom: 10, // 마지막 주 숫자 아래 여백 (상자 높이 383)
-    borderRadius: 20,
-    backgroundColor: colors.white,
-  },
-  calClose: {
-    position: 'absolute',
-    left: 21,
-    top: 28,
-    zIndex: 1,
-  },
-  calHeader: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    alignSelf: 'center',
-    gap: 20,
-  },
-  calArrow: {
-    width: 24,
-    height: 24,
-    alignItems: 'center',
-    justifyContent: 'center',
-  },
-  // 에셋은 아래 방향 화살표 → 회전해서 좌/우로 사용 (Figma와 동일)
-  calArrowLeft: {
-    transform: [{ rotate: '90deg' }],
-  },
-  calArrowRight: {
-    transform: [{ rotate: '-90deg' }],
-  },
-  calTitle: {
-    fontFamily: fonts.inter,
-    fontSize: 20,
-    lineHeight: 24,
-    fontWeight: '700',
-    color: colors.black,
-  },
-  calWeekRow: {
-    flexDirection: 'row',
-    alignSelf: 'center',
-    marginTop: 25, // 요일 행 top 74
-  },
-  calWeekday: {
-    width: CAL_WEEKDAY_W,
-    textAlign: 'center',
-    fontFamily: fonts.inter,
-    fontSize: 16,
-    lineHeight: 19,
-    color: colors.black,
-  },
-  calDivider: {
-    height: 1,
-    marginTop: 12,
-    marginHorizontal: 12,
-    backgroundColor: colors.placeholderBar, // #D5D5D5
-  },
-  calGrid: {
-    marginTop: 12, // 첫 주 칸 top 118 (원 129 / 숫자 134)
-    marginLeft: CAL_GRID_LEFT,
-  },
-  calRow: {
-    flexDirection: 'row',
-  },
-  calCell: {
-    width: CAL_CELL_W,
-    height: CAL_CELL_H,
-    alignItems: 'center',
-    justifyContent: 'center',
-  },
-  // 기록 가능한 날(오늘 이전) 기본 원
-  calCircle: {
-    position: 'absolute',
-    width: CAL_CIRCLE,
-    height: CAL_CIRCLE,
-    borderRadius: CAL_CIRCLE / 2,
-    backgroundColor: RADIO_OFF, // #E0E0E0
-  },
-  calCircleSelected: {
-    backgroundColor: colors.accent,
-  },
-  calDay: {
-    fontFamily: fonts.inter,
-    fontSize: 16,
-    lineHeight: 19,
-    fontWeight: '700',
-    color: colors.white,
-  },
-  calDaySelected: {
-    color: colors.black,
-  },
-  calDayFuture: {
-    color: RADIO_OFF, // #E0E0E0
-  },
-  calBubble: {
-    position: 'absolute',
-    width: CAL_BUBBLE_W,
-    height: CAL_BUBBLE_H,
-  },
-  // 말풍선 몸통(가로 4~53, 세로 0~30) 가운데
-  calBubbleText: {
-    position: 'absolute',
-    left: 4,
-    width: 49,
-    top: 7,
-    textAlign: 'center',
-    fontFamily: fonts.inter,
-    fontSize: 14,
-    lineHeight: 17,
     color: colors.black,
   },
 
